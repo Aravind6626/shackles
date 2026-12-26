@@ -1,0 +1,75 @@
+# ============================================================
+# Environment Variables & Secrets
+# ============================================================
+.env
+.env.*
+.env.local
+.env.*.local
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+
+# Certificates & Private Keys
+*.pem
+*.key
+*.crt
+*.cert
+*.pfx
+*.p12
+
+# ============================================================
+# Python / Backend
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Local Runtime Storage & Databases
+backend/storage/*
+!backend/storage/.gitkeep
+!backend/storage/templates/
+!backend/storage/templates/*
+*.sqlite
+*.sqlite3
+*.db
+
+# ============================================================
+# Node / Frontend
+# ============================================================
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ============================================================
+# Logs, Temp, IDE & OS
+# ============================================================
+logs/
+*.log
+scratch/
+tmp/
+temp/
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+desktop.ini
