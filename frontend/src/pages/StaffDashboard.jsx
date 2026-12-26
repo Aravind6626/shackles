@@ -71,7 +71,7 @@ export default function StaffDashboard({ mode = 'coordinator' }) {
                             </CardHeader>
                             <CardContent className="flex flex-wrap gap-2">
                                 <Link
-                                    to="/admin/scanner"
+                                    to={`/admin/scanner?eventId=${encodeURIComponent(a.event_id)}`}
                                     className="rounded-md border border-gray-200 px-3 py-1.5 text-xs font-medium hover:bg-gray-50"
                                 >
                                     Scan Attendance

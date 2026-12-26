@@ -42,6 +42,27 @@ class KitRequest(BaseModel):
     operation_id: str | None = Field(default=None, max_length=200)
 
 
+class CheckRegistrationRequest(BaseModel):
+    event_id: UUID
+    qr_data: str | None = Field(default=None, max_length=2000)
+    shackles_id: str | None = Field(default=None, max_length=40)
+
+
+class ScannerRegisterEventRequest(BaseModel):
+    shackles_id: str = Field(min_length=2, max_length=40)
+    event_id: UUID
+    station_id: str = Field(default="SCANNER", max_length=100)
+
+
+class ScannerCreateTeamRequest(BaseModel):
+    scanned_shackles_id: str = Field(min_length=2, max_length=40)
+    member_shackles_ids: list[str] = Field(default_factory=list, max_length=20)
+    event_id: UUID
+    team_name: str = Field(min_length=3, max_length=60)
+    lock_status: str = Field(default="LOCKED")
+    station_id: str = Field(default="SCANNER", max_length=100)
+
+
 class ScannerResult(BaseModel):
     success: bool
     message: str | None = None
@@ -106,6 +127,77 @@ async def issue_kit(
     )
     await session.commit()
     return ScannerResult(**result)
+
+
+@router.get("/kits-count")
+async def kits_issued_count(
+    staff: User = Depends(require_permission(Permission.SCAN_KIT)),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Return total number of kits issued."""
+    service = ScannerService(session)
+    return {"count": await service.get_kits_issued_count()}
+
+
+@router.post("/check-registration")
+@limiter.limit(LIMIT_SCANNER)
+async def check_registration_status(
+    request: Request,
+    response: Response,
+    payload: CheckRegistrationRequest,
+    staff: User = Depends(require_permission(Permission.SCAN_ATTENDANCE)),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Check if a participant (by QR or Shackles ID) is registered for a specific event."""
+    service = ScannerService(session)
+    return await service.check_registration_status(
+        event_id=payload.event_id,
+        qr_data=payload.qr_data,
+        shackles_id=payload.shackles_id,
+    )
+
+
+@router.post("/register-event")
+@limiter.limit(LIMIT_SCANNER)
+async def scanner_register_event(
+    request: Request,
+    response: Response,
+    payload: ScannerRegisterEventRequest,
+    staff: User = Depends(require_permission(Permission.ONSPOT_INDIVIDUAL_REG)),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """On-spot individual event registration directly from the scanner."""
+    service = ScannerService(session)
+    result = await service.register_individual_onspot(
+        shackles_id=payload.shackles_id,
+        event_id=payload.event_id,
+        station_id=payload.station_id,
+    )
+    await session.commit()
+    return result
+
+
+@router.post("/create-team")
+@limiter.limit(LIMIT_SCANNER)
+async def scanner_create_team(
+    request: Request,
+    response: Response,
+    payload: ScannerCreateTeamRequest,
+    staff: User = Depends(require_permission(Permission.ONSPOT_TEAM_REG)),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """On-spot team creation directly from the scanner."""
+    service = ScannerService(session)
+    result = await service.create_team_onspot(
+        scanned_shackles_id=payload.scanned_shackles_id,
+        member_shackles_ids=payload.member_shackles_ids,
+        event_id=payload.event_id,
+        team_name=payload.team_name,
+        lock_status=payload.lock_status,
+        station_id=payload.station_id,
+    )
+    await session.commit()
+    return result
 
 
 @router.get("/history")

@@ -1,8 +1,4 @@
-"""ScannerService — QR scan processing for attendance and kit distribution.
-
-Implements the two main scanner flows:
-  - Attendance marking (with team-lock enforcement)
-  - Kit issuing (idempotent)
+"""ScannerService — QR scan processing for attendance, kit distribution, and on-spot registration.
 
 All operations are logged to RegistrationOperation for audit and
 offline-sync deduplication.
@@ -11,6 +7,7 @@ offline-sync deduplication.
 from datetime import datetime, timezone
 from uuid import UUID
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shackles.config import settings
@@ -24,8 +21,10 @@ from shackles.errors import (
 from shackles.models.enums import (
     KitStatus,
     RegistrationOperationType,
+    RegistrationSource,
     RegistrationSyncStatus,
 )
+from shackles.models.user import User
 from shackles.repositories.event_registration_repo import (
     EventRegistrationRepository,
 )
@@ -39,7 +38,7 @@ from shackles.services.qr import decode_qr_payload
 
 
 class ScannerService:
-    """Processes QR scans for attendance, kit, and on-spot registration."""
+    """Processes QR scans for attendance, kit, and on-spot event/team registration."""
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -50,61 +49,32 @@ class ScannerService:
         self.operations = RegistrationOperationRepository(session)
 
     # ========================================================
-    # Scan lookup
+    # Scan lookup (returns registered + available events)
     # ========================================================
 
     async def decode_and_lookup(self, qr_data: str) -> dict:
-        """Decode a QR payload and look up the user.
-
-        Returns:
-            {
-              "user": {...},
-              "registrations": [...],
-              "kit_status": "PENDING" | "ISSUED",
-            }
-
-        Raises:
-            DomainError if the payload is invalid or the user is missing.
-        """
-        try:
-            payload = decode_qr_payload(qr_data)
-        except ValueError as exc:
-            raise DomainError("INVALID_QR", str(exc)) from exc
-
-        if payload.get("type") != "USER":
-            raise DomainError(
-                "INVALID_QR",
-                "Expected a USER QR code.",
-            )
-
-        # Payload's uid is the qr_token
-        qr_token = payload.get("uid")
-        if not qr_token:
-            raise DomainError("INVALID_QR", "QR payload missing uid.")
-
-        # Year check
-        if payload.get("y") != settings.active_year:
-            raise DomainError(
-                "WRONG_YEAR",
-                f"QR is from {payload.get('y')}, not the current year "
-                f"({settings.active_year}).",
-            )
-
-        user = await self.users.get_by_qr_token(qr_token)
-        if user is None:
-            raise DomainError(USER_NOT_FOUND, "QR token not recognized.")
-
-        # Payment check
-        payment = await self._get_payment(user.id)
-        if payment is None or payment.status != "VERIFIED":
-            raise DomainError(
-                "PAYMENT_NOT_VERIFIED",
-                "Payment not verified for the current year.",
-            )
+        """Decode a QR payload and look up the participant + event status."""
+        user = await self._resolve_verified_user_from_qr(qr_data)
 
         registrations = await self.registrations.list_by_user(
             user.id, year=settings.active_year
         )
+        registered_event_ids = {reg.event_id for reg in registrations}
+
+        all_events = await self.events.list_active(settings.active_year, limit=200)
+        available_events = [
+            {
+                "id": str(ev.id),
+                "name": ev.name,
+                "type": ev.type,
+                "category": ev.category,
+                "participation_mode": ev.participation_mode,
+                "team_min_size": ev.team_min_size,
+                "team_max_size": ev.team_max_size,
+            }
+            for ev in all_events
+            if ev.id not in registered_event_ids
+        ]
 
         return {
             "user": {
@@ -124,14 +94,77 @@ class ScannerService:
             "registrations": [
                 {
                     "event_id": str(reg.event_id),
-                    "event_name": reg.event.name,
+                    "event_name": reg.event.name if reg.event else "",
+                    "event_type": reg.event.type if reg.event else None,
                     "attended": reg.attended,
                     "team_name": reg.team_name,
                     "member_role": reg.member_role,
                 }
                 for reg in registrations
             ],
+            "available_events": available_events,
             "kit_status": user.kit_status,
+        }
+
+    # ========================================================
+    # Event-specific registration check (QR or Shackles ID)
+    # ========================================================
+
+    async def check_registration_status(
+        self,
+        *,
+        event_id: UUID,
+        qr_data: str | None = None,
+        shackles_id: str | None = None,
+    ) -> dict:
+        """Check whether a participant (by QR or Shackles ID) is registered for an event."""
+        if not qr_data and not shackles_id:
+            raise DomainError("INVALID_INPUT", "Provide either qr_data or shackles_id.")
+
+        if qr_data:
+            user = await self._resolve_verified_user_from_qr(qr_data)
+        else:
+            normalized_id = (shackles_id or "").strip().upper()
+            user = await self.users.get_by_shackles_id(normalized_id)
+            if user is None:
+                raise DomainError(USER_NOT_FOUND, f"Participant '{normalized_id}' not found.")
+            payment = await self._get_payment(user.id)
+            if payment is None or payment.status != "VERIFIED" or (
+                payment.year is not None and payment.year != settings.active_year
+            ):
+                raise DomainError(
+                    "PAYMENT_NOT_VERIFIED",
+                    "Payment not verified for the current year.",
+                )
+
+        event = await self.events.get(event_id)
+        if event is None or event.year != settings.active_year or not event.is_active:
+            raise DomainError(EVENT_NOT_FOUND, "Event not found for the active year.")
+
+        registration = await self.registrations.get_by_user_and_event(user.id, event.id)
+        return {
+            "registered": registration is not None,
+            "attended": bool(registration.attended) if registration else False,
+            "team_name": registration.team_name if registration else None,
+            "participant": {
+                "id": str(user.id),
+                "first_name": user.first_name,
+                "last_name": user.last_name,
+                "name": f"{user.first_name} {user.last_name or ''}".strip(),
+                "shackles_id": user.shackles_id,
+                "college_name": user.college_name,
+                "kit_status": user.kit_status,
+                "registration_type": user.registration_type,
+            },
+            "event": {
+                "id": str(event.id),
+                "name": event.name,
+                "type": event.type or "OTHER",
+                "category": event.category,
+                "participation_mode": event.participation_mode,
+                "team_min_size": event.team_min_size,
+                "team_max_size": event.team_max_size,
+            },
         }
 
     # ========================================================
@@ -147,12 +180,7 @@ class ScannerService:
         operation_id: str | None = None,
         synced_at: datetime | None = None,
     ) -> dict:
-        """Mark a user as attended for a specific event.
-
-        Raises:
-            DomainError if not registered or team not locked.
-        """
-        # Idempotent dedup
+        """Mark a user as attended for a specific event."""
         if operation_id and await self.operations.operation_exists(operation_id):
             existing = await self.operations.get_by_operation_id_or_raise(
                 operation_id
@@ -181,7 +209,6 @@ class ScannerService:
                 "Participant is not registered for this event.",
             )
 
-        # Enforce team lock before marking attendance
         if registration.team_id is not None:
             team = await self.teams.get(registration.team_id)
             if team is None or team.status != "LOCKED":
@@ -204,6 +231,7 @@ class ScannerService:
                 "success": True,
                 "already_attended": True,
                 "message": "Already marked present.",
+                "event_name": registration.event.name if registration.event else None,
             }
 
         registration.attended = True
@@ -228,8 +256,18 @@ class ScannerService:
         }
 
     # ========================================================
-    # Kit issuing
+    # Kit issuing & counter
     # ========================================================
+
+    async def get_kits_issued_count(self) -> int:
+        """Return total number of kits issued."""
+        stmt = (
+            select(func.count())
+            .select_from(User)
+            .where(User.kit_status == KitStatus.ISSUED.value)
+        )
+        result = await self.session.execute(stmt)
+        return int(result.scalar_one() or 0)
 
     async def issue_kit(
         self,
@@ -241,9 +279,6 @@ class ScannerService:
         """Issue a kit to the user. Idempotent."""
         if operation_id and await self.operations.operation_exists(operation_id):
             return {"success": True, "already_processed": True}
-
-        from sqlalchemy import select
-        from shackles.models.user import User
 
         payment = await self._get_payment(user_id)
         if payment is None or payment.status != "VERIFIED" or (
@@ -299,6 +334,81 @@ class ScannerService:
         }
 
     # ========================================================
+    # On-spot registration from scanner
+    # ========================================================
+
+    async def register_individual_onspot(
+        self,
+        *,
+        shackles_id: str,
+        event_id: UUID,
+        station_id: str = "SCANNER",
+    ) -> dict:
+        """Register a verified participant for an individual event from the scanner."""
+        from shackles.services.registration_service import RegistrationService
+
+        normalized_id = shackles_id.strip().upper()
+        user = await self.users.get_by_shackles_id(normalized_id)
+        if user is None:
+            raise DomainError(USER_NOT_FOUND, f"Participant '{normalized_id}' not found.")
+
+        reg_service = RegistrationService(self.session)
+        reg = await reg_service.register_individual(user.id, event_id)
+        reg.source = RegistrationSource.ON_SPOT.value
+        reg.station_id = station_id
+        await self.session.flush()
+
+        event = await self.events.get(event_id)
+        return {
+            "success": True,
+            "registration_id": str(reg.id),
+            "event_name": event.name if event else None,
+            "message": "Participant registered for event. Scan again to mark attendance.",
+        }
+
+    async def create_team_onspot(
+        self,
+        *,
+        scanned_shackles_id: str,
+        member_shackles_ids: list[str],
+        event_id: UUID,
+        team_name: str,
+        lock_status: str = "LOCKED",
+        station_id: str = "SCANNER",
+    ) -> dict:
+        """Create (and optionally lock) a team from the scanner modal."""
+        from shackles.services.team_service import TeamService
+
+        leader_id = scanned_shackles_id.strip().upper()
+        all_ids = [leader_id, *[m.strip().upper() for m in member_shackles_ids if m and m.strip()]]
+        if len(set(all_ids)) != len(all_ids):
+            raise DomainError("INVALID_INPUT", "Duplicate or captain Shackles ID found in member list.")
+
+        lock = lock_status.upper() == "LOCKED"
+        team_service = TeamService(self.session)
+        team = await team_service.bulk_register_by_shackles_ids(
+            event_id=event_id,
+            team_name=team_name.strip(),
+            shackles_ids=all_ids,
+            leader_shackles_id=leader_id,
+            lock=lock,
+            mark_attended=False,
+            station_id=station_id,
+        )
+        return {
+            "success": True,
+            "team_id": str(team.id),
+            "team_code": team.team_code,
+            "total_members": team.member_count,
+            "status": team.status,
+            "message": (
+                f'Team "{team.name}" created and locked.'
+                if team.status == "LOCKED"
+                else f'Draft team "{team.name}" saved.'
+            ),
+        }
+
+    # ========================================================
     # History
     # ========================================================
 
@@ -328,6 +438,40 @@ class ScannerService:
     # Helpers
     # ========================================================
 
+    async def _resolve_verified_user_from_qr(self, qr_data: str) -> User:
+        try:
+            payload = decode_qr_payload(qr_data)
+        except ValueError as exc:
+            raise DomainError("INVALID_QR", str(exc)) from exc
+
+        if payload.get("type") != "USER":
+            raise DomainError("INVALID_QR", "Expected a USER QR code.")
+
+        qr_token = payload.get("uid")
+        if not qr_token:
+            raise DomainError("INVALID_QR", "QR payload missing uid.")
+
+        if payload.get("y") != settings.active_year:
+            raise DomainError(
+                "WRONG_YEAR",
+                f"QR is from {payload.get('y')}, not the current year ({settings.active_year}).",
+            )
+
+        user = await self.users.get_by_qr_token(qr_token)
+        if user is None:
+            raise DomainError(USER_NOT_FOUND, "QR token not recognized.")
+
+        payment = await self._get_payment(user.id)
+        if payment is None or payment.status != "VERIFIED" or (
+            payment.year is not None and payment.year != settings.active_year
+        ):
+            raise DomainError(
+                "PAYMENT_NOT_VERIFIED",
+                "Payment not verified for the current year.",
+            )
+
+        return user
+
     async def _log_operation(
         self,
         *,
@@ -341,7 +485,6 @@ class ScannerService:
     ) -> None:
         if not operation_id:
             return
-        # Only log if it doesn't already exist
         if await self.operations.operation_exists(operation_id):
             return
         await self.operations.create(

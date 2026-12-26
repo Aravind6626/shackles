@@ -191,9 +191,16 @@ export const api = {
 
     // Staff Scanner (/api/scanner)
     decodeQr: (qr_data) => apiRequest('/scanner/decode', { method: 'POST', body: { qr_data } }),
+    checkRegistrationStatus: (payload) =>
+        apiRequest('/scanner/check-registration', { method: 'POST', body: payload }),
     markAttendance: (payload) =>
         apiRequest('/scanner/attendance', { method: 'POST', body: payload }),
     issueKit: (payload) => apiRequest('/scanner/kit', { method: 'POST', body: payload }),
+    getKitsIssuedCount: () => apiRequest('/scanner/kits-count'),
+    scannerRegisterEvent: (payload) =>
+        apiRequest('/scanner/register-event', { method: 'POST', body: payload }),
+    scannerCreateTeam: (payload) =>
+        apiRequest('/scanner/create-team', { method: 'POST', body: payload }),
     getScanHistory: (station_id, limit = 20) =>
         apiRequest(`/scanner/history?station_id=${encodeURIComponent(station_id)}&limit=${limit}`),
     createOnSpotProfile: (userId, payload) =>

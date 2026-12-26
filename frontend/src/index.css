@@ -70,3 +70,24 @@
   border: 1px solid var(--color-border);
   box-shadow: var(--shadow-card);
 }
+
+@keyframes scan-line {
+  0% {
+    transform: translateY(0);
+    opacity: 0.2;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(340px);
+    opacity: 0.2;
+  }
+}
+
+.animate-scan-line {
+  animation: scan-line 2.4s ease-in-out infinite;
+}
