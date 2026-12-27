@@ -22,7 +22,12 @@ services:
         value: none
       - key: COOKIE_SECURE
         value: "true"
+      # Supabase Supavisor URLs (IPv4-compatible for Render):
+      #   DATABASE_URL        = Transaction Pooler (port 6543, ?ssl=require)
+      #   DIRECT_DATABASE_URL = Session Pooler (port 5432, ?ssl=require) for Alembic & RAG DDL
       - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_DATABASE_URL
         sync: false
       - key: SECRET_KEY
         generateValue: true

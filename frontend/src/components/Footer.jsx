@@ -3,7 +3,9 @@ import { API_BASE } from '../api/client';
 
 export default function Footer() {
     const docsUrl = import.meta.env.DEV
-        ? `${API_BASE.replace(/\/api\/?$/, '')}/docs`
+        ? API_BASE.startsWith('http')
+            ? `${API_BASE.replace(/\/api\/?$/, '')}/docs`
+            : 'http://localhost:8000/docs'
         : null;
 
     return (

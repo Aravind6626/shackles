@@ -31,9 +31,22 @@ class Settings(BaseSettings):
     # ---- Database ----
     database_url: str = Field(
         default="postgresql+asyncpg://shackles:shackles_dev@localhost:5432/shackles",
-        description="Async SQLAlchemy database URL (for Neon use ?ssl=require)",
+        description=(
+            "Async SQLAlchemy database URL (for Supabase Transaction Pooler :6543 use ?ssl=require)"
+        ),
+    )
+    direct_database_url: str | None = Field(
+        default=None,
+        description=(
+            "Optional direct/session-pooler PostgreSQL URL (:5432) for Alembic migrations "
+            "and DDL scripts; falls back to DATABASE_URL when unset"
+        ),
     )
     database_echo: bool = False
+
+    @property
+    def effective_direct_database_url(self) -> str:
+        return self.direct_database_url or self.database_url
 
     # ---- Auth ----
     secret_key: str = "dev-only-secret-key-change-me-in-production"

@@ -8,13 +8,14 @@ export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
 
-    const refreshProfile = useCallback(async () => {
+    const refreshProfile = useCallback(async ({ throwOnError = false } = {}) => {
         try {
             const profile = await api.getMe();
             setUser(profile);
             return profile;
-        } catch {
+        } catch (err) {
             setUser(null);
+            if (throwOnError) throw err;
             return null;
         } finally {
             setLoading(false);
@@ -43,11 +44,24 @@ export function AuthProvider({ children }) {
 
     const login = async (email, password) => {
         await api.login({ email, password });
-        const profile = await refreshProfile();
-        if (!profile) {
-            throw new Error('Failed to load user profile after login.');
+        try {
+            const profile = await refreshProfile({ throwOnError: true });
+            if (!profile) {
+                throw new Error('Failed to load user profile after login.');
+            }
+            return profile;
+        } catch (err) {
+            if (err?.status === 401) {
+                const cookieErr = new Error(
+                    'Login succeeded, but your browser did not send the session cookie. ' +
+                        'Ensure cookies are allowed for this site (or use HTTPS in production / COOKIE_SECURE=false locally).'
+                );
+                cookieErr.status = 401;
+                cookieErr.code = err.code || 'SESSION_COOKIE_MISSING';
+                throw cookieErr;
+            }
+            throw err;
         }
-        return profile;
     };
 
     const register = async (payload) => {

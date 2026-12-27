@@ -5,7 +5,7 @@ Async Python 3.12+ / FastAPI backend for the **Shackles National-Level Technical
 ## Architecture & Tech Stack
 
 - **Web Framework**: FastAPI + Uvicorn (async HTTP, OpenAPI docs at `/docs`, structured `DomainError` exception envelopes)
-- **Database & ORM**: PostgreSQL 15 / Neon + SQLAlchemy 2.1 (`asyncpg`) + Alembic migrations (Prisma-compatible camelCase column mappings)
+- **Database & ORM**: PostgreSQL / Supabase + SQLAlchemy 2.1 (`asyncpg`) + Alembic migrations (Prisma-compatible camelCase column mappings)
 - **Rate Limiting & Tasks**: In-memory `slowapi` rate limiting + in-process async task helpers (emails, QR generation)
 - **Authentication**: JWT (`HS256` via `python-jose`) + `bcrypt` (12 rounds) + role & fine-grained permission guards (`RolePermission`)
 - **Ticketing & Print Generation**: `qrcode`, `Pillow`, and `ReportLab` (300 PPI card compositing arranged 4×4 on A3 PDF sheets)
@@ -31,23 +31,28 @@ src/shackles/
 
 ## Quick Start (Local Development)
 
-### 1. Configure Environment & Database (Neon or Local Postgres)
+### 1. Configure Environment & Database (Supabase or Local Postgres)
 
 ```bash
 cp .env.example .env
 ```
 
-Set `DATABASE_URL` in `.env` to either your local PostgreSQL instance or your **Neon** connection string (raw `postgresql://...?sslmode=require` URLs are automatically normalized for `asyncpg` at runtime):
+Set `DATABASE_URL` in `.env` to either your local PostgreSQL instance or your **Supabase** Supavisor URLs (raw `postgresql://...?sslmode=require` URLs are automatically normalized for `asyncpg` at runtime; port `6543` automatically disables prepared statement caching for transaction pooling):
 
 ```env
-DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@ep-xxx-pooler.region.aws.neon.tech/neondb?ssl=require
+# Runtime (Transaction Pooler, port 6543)
+DATABASE_URL=postgresql+asyncpg://postgres.PROJECT_REF:PASSWORD@aws-0-REGION.pooler.supabase.com:6543/postgres?ssl=require
+# Migrations & RAG DDL (Session Pooler, port 5432; optional, falls back to DATABASE_URL)
+DIRECT_DATABASE_URL=postgresql+asyncpg://postgres.PROJECT_REF:PASSWORD@aws-0-REGION.pooler.supabase.com:5432/postgres?ssl=require
 ```
 
-### 2. Install Dependencies & Run Migrations
+### 2. Install Dependencies, Run Migrations & Initialize RAG (optional)
 
 ```bash
 uv sync
 uv run alembic upgrade head
+# If using Mickey AI/RAG (requires GEMINI_API_KEY and pgvector enabled in Supabase):
+uv run python scripts/rag_ingest.py --init-schema
 ```
 
 ### 3. Run the API Server

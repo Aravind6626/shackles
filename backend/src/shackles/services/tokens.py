@@ -131,6 +131,25 @@ def extract_user_id(token: str) -> UUID | None:
         return None
 
 
+def _append_partitioned(response: Response, cookie_names: frozenset[str]) -> None:
+    """Append CHIPS `Partitioned` attribute without relying on Python 3.14+ SimpleCookie."""
+    existing = response.headers.getlist("set-cookie")
+    if not existing:
+        return
+    updated = [
+        f"{hdr}; Partitioned"
+        if hdr.split("=", 1)[0] in cookie_names and "partitioned" not in hdr.lower()
+        else hdr
+        for hdr in existing
+    ]
+    del response.headers["set-cookie"]
+    for hdr in updated:
+        response.headers.append("set-cookie", hdr)
+
+
+_AUTH_COOKIE_NAMES = frozenset({ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME})
+
+
 def set_auth_cookies(
     response: Response,
     access_token: str,
@@ -161,6 +180,8 @@ def set_auth_cookies(
         path=REFRESH_COOKIE_PATH,
         domain=domain,
     )
+    if samesite == "none" and secure:
+        _append_partitioned(response, _AUTH_COOKIE_NAMES)
 
 
 def clear_auth_cookies(response: Response) -> None:
@@ -185,3 +206,5 @@ def clear_auth_cookies(response: Response) -> None:
         samesite=samesite,
         httponly=True,
     )
+    if samesite == "none" and secure:
+        _append_partitioned(response, _AUTH_COOKIE_NAMES)

@@ -1,7 +1,8 @@
 """
 Alembic environment — async version.
 
-Reads DATABASE_URL from shackles.config.settings, not from alembic.ini.
+Reads DIRECT_DATABASE_URL (falling back to DATABASE_URL) from
+shackles.config.settings, not from alembic.ini.
 Imports Base.metadata so autogenerate sees all models.
 """
 
@@ -11,7 +12,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
-from sqlalchemy.ext.asyncio import async_engine_from_config
+from sqlalchemy.ext.asyncio import create_async_engine
 
 # ---------------------------------------------------------------------------
 # Import application settings and metadata
@@ -19,7 +20,10 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 # Make sure `src/` is on sys.path (configured via `prepend_sys_path` in alembic.ini)
 from shackles.config import settings  # noqa: E402
 from shackles.db.base import Base  # noqa: E402
-from shackles.db.engine import normalize_database_url  # noqa: E402
+from shackles.db.engine import (  # noqa: E402
+    build_asyncpg_connect_args,
+    normalize_database_url,
+)
 
 # IMPORTANT: import every model module here so that Base.metadata is populated.
 # Alembic's autogenerate compares Base.metadata against the DB — if a model
@@ -35,9 +39,12 @@ from shackles import models  # noqa: E402, F401
 # ---------------------------------------------------------------------------
 config = context.config
 
-# Inject the database URL from application settings.
-# We normalize Neon/libpq URLs for asyncpg compatibility.
-config.set_main_option("sqlalchemy.url", normalize_database_url(settings.database_url))
+# Inject the migration database URL from application settings.
+# Prefer DIRECT_DATABASE_URL (Supabase Session Pooler :5432) over transaction pooler (:6543).
+# Escape '%' for configparser interpolation so URL-encoded passwords work safely.
+_raw_migration_url = settings.effective_direct_database_url
+_normalized_migration_url = normalize_database_url(_raw_migration_url)
+config.set_main_option("sqlalchemy.url", _normalized_migration_url.replace("%", "%%"))
 
 # Configure Python logging from alembic.ini
 if config.config_file_name is not None:
@@ -85,10 +92,10 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     """Create an async engine and run migrations through it."""
-    connectable = async_engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
+    connectable = create_async_engine(
+        _normalized_migration_url,
         poolclass=pool.NullPool,
+        connect_args=build_asyncpg_connect_args(_raw_migration_url),
     )
 
     async with connectable.connect() as connection:
