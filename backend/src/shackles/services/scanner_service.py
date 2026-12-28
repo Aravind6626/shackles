@@ -12,18 +12,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shackles.config import settings
 from shackles.errors import (
+    ALREADY_REGISTERED,
     EVENT_NOT_FOUND,
     NOT_REGISTERED,
+    TEAM_FULL,
     TEAM_LOCKED,
+    TEAM_NOT_FOUND,
     USER_NOT_FOUND,
     DomainError,
 )
 from shackles.models.enums import (
+    EventParticipationMode,
     KitStatus,
     RegistrationOperationType,
     RegistrationSource,
     RegistrationSyncStatus,
+    TeamMemberRole,
+    TeamStatus,
 )
+from shackles.models.team import Team
 from shackles.models.user import User
 from shackles.repositories.event_registration_repo import (
     EventRegistrationRepository,
@@ -406,6 +413,258 @@ class ScannerService:
                 if team.status == "LOCKED"
                 else f'Draft team "{team.name}" saved.'
             ),
+        }
+
+    async def list_teams_for_event(
+        self,
+        *,
+        event_id: UUID,
+        search: str | None = None,
+        limit: int = 100,
+    ) -> dict:
+        """List existing non-cancelled teams for a TEAM event (for scanner team-add)."""
+        from sqlalchemy.orm import selectinload
+
+        from shackles.models.event_registration import EventRegistration
+
+        event = await self.events.get(event_id)
+        if event is None or event.year != settings.active_year or not event.is_active:
+            raise DomainError(EVENT_NOT_FOUND, "Event not found for the active year.")
+        if event.participation_mode != EventParticipationMode.TEAM.value:
+            raise DomainError("INVALID_INPUT", "Selected event is not a team event.")
+
+        max_size = event.team_max_size or 4
+        min_size = event.team_min_size or 2
+
+        stmt = (
+            select(Team)
+            .where(
+                Team.event_id == event_id,
+                Team.status != TeamStatus.CANCELLED.value,
+            )
+            .options(
+                selectinload(Team.members).selectinload(EventRegistration.user),
+            )
+            .order_by(Team.name.asc())
+            .limit(limit)
+        )
+        rows = list((await self.session.execute(stmt)).scalars().all())
+
+        q = (search or "").strip().lower()
+        if q:
+            rows = [
+                t
+                for t in rows
+                if q in t.name.lower()
+                or q in (t.team_code or "").lower()
+                or q in (t.join_code or "").lower()
+                or any(
+                    m.user
+                    and (
+                        q in (m.user.shackles_id or "").lower()
+                        or q in f"{m.user.first_name} {m.user.last_name or ''}".lower()
+                    )
+                    for m in t.members
+                )
+            ]
+
+        # Open / draft teams with available slots first
+        def _sort_key(t: Team) -> tuple[int, str]:
+            is_open = t.status in (TeamStatus.OPEN.value, TeamStatus.DRAFT.value)
+            has_slot = t.member_count < max_size
+            rank = 0 if (is_open and has_slot) else 1 if is_open else 2
+            return (rank, t.name.lower())
+
+        rows.sort(key=_sort_key)
+
+        items = []
+        for t in rows:
+            members = []
+            leader_name = None
+            leader_shackles_id = None
+            for m in t.members:
+                u = m.user
+                full_name = f"{u.first_name} {u.last_name or ''}".strip() if u else "Unknown"
+                sid = u.shackles_id if u else None
+                if m.member_role == TeamMemberRole.LEADER.value or (
+                    t.leader_user_id and u and u.id == t.leader_user_id
+                ):
+                    leader_name = full_name
+                    leader_shackles_id = sid
+                members.append(
+                    {
+                        "user_id": str(m.user_id),
+                        "name": full_name,
+                        "shackles_id": sid,
+                        "role": m.member_role,
+                    }
+                )
+            member_count = max(t.member_count, len(t.members))
+            items.append(
+                {
+                    "id": str(t.id),
+                    "name": t.name,
+                    "team_code": t.team_code,
+                    "join_code": t.join_code,
+                    "status": t.status,
+                    "member_count": member_count,
+                    "max_size": max_size,
+                    "is_full": member_count >= max_size,
+                    "leader_name": leader_name,
+                    "leader_shackles_id": leader_shackles_id,
+                    "members": members,
+                }
+            )
+
+        return {
+            "event": {
+                "id": str(event.id),
+                "name": event.name,
+                "min_size": min_size,
+                "max_size": max_size,
+            },
+            "teams": items,
+        }
+
+    async def add_member_to_team(
+        self,
+        *,
+        team_id: UUID,
+        user_id: UUID | None = None,
+        shackles_id: str | None = None,
+        station_id: str = "SCANNER",
+        operation_id: str | None = None,
+        lock_if_full: bool = True,
+    ) -> dict:
+        """Add a verified participant to an existing OPEN/DRAFT team from the scanner."""
+        from shackles.repositories.paper_submission_repo import PaperSubmissionRepository
+        from shackles.services.team_service import TeamService
+
+        if operation_id and await self.operations.operation_exists(operation_id):
+            return {"success": True, "already_processed": True}
+
+        if user_id is None and not (shackles_id and shackles_id.strip()):
+            raise DomainError("INVALID_INPUT", "Provide either user_id or shackles_id.")
+
+        if user_id is not None:
+            user = await self.users.get(user_id)
+        else:
+            normalized_id = (shackles_id or "").strip().upper()
+            user = await self.users.get_by_shackles_id(normalized_id)
+        if user is None:
+            raise DomainError(USER_NOT_FOUND, "Participant not found.")
+
+        payment = await self._get_payment(user.id)
+        if (
+            payment is None
+            or payment.status != "VERIFIED"
+            or (payment.year is not None and payment.year != settings.active_year)
+        ):
+            raise DomainError(
+                "PAYMENT_NOT_VERIFIED",
+                "Payment is not verified for the current year.",
+            )
+
+        team = (
+            await self.session.execute(
+                select(Team).where(Team.id == team_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if team is None:
+            raise DomainError(TEAM_NOT_FOUND, "Team not found.")
+
+        if team.status not in (TeamStatus.OPEN.value, TeamStatus.DRAFT.value):
+            raise DomainError(
+                TEAM_LOCKED,
+                f'Team "{team.name}" is {team.status.lower()} and cannot accept new members.',
+            )
+
+        event = await self.events.get(team.event_id)
+        if event is None or event.year != settings.active_year or not event.is_active:
+            raise DomainError(EVENT_NOT_FOUND, "Event not found for the active year.")
+        if event.participation_mode != EventParticipationMode.TEAM.value:
+            raise DomainError("INVALID_INPUT", "Team event is no longer configured as TEAM.")
+
+        team_service = TeamService(self.session)
+        await team_service._check_package_allows(user.id, event)
+        await team_service._check_time_clash(user.id, event)
+
+        existing_reg = await self.registrations.get_by_user_and_event(user.id, event.id)
+        if existing_reg is not None:
+            if existing_reg.team_id == team.id:
+                raise DomainError(
+                    ALREADY_REGISTERED,
+                    f'{user.first_name} is already a member of "{team.name}".',
+                )
+            other_name = existing_reg.team_name or "another team"
+            raise DomainError(
+                ALREADY_REGISTERED,
+                f"{user.first_name} is already registered for {event.name} ({other_name}).",
+            )
+
+        max_size = event.team_max_size or 4
+        existing_members = await self.registrations.list_by_team(team.id)
+        current_count = max(team.member_count, len(existing_members))
+        if current_count >= max_size:
+            raise DomainError(
+                TEAM_FULL,
+                f'Team "{team.name}" is already full ({current_count}/{max_size}).',
+            )
+
+        await self.registrations.create(
+            user_id=user.id,
+            event_id=event.id,
+            team_id=team.id,
+            member_role=TeamMemberRole.MEMBER.value,
+            team_name=team.name,
+            team_size=1,
+            source=RegistrationSource.ON_SPOT.value,
+            station_id=station_id,
+            sync_status=RegistrationSyncStatus.APPLIED.value,
+            year=settings.active_year,
+        )
+        new_count = current_count + 1
+        team.member_count = new_count
+        await self.session.flush()
+
+        final_status = team.status
+        if lock_if_full and new_count >= max_size:
+            all_regs = await self.registrations.list_by_team(team.id)
+            for reg in all_regs:
+                reg.team_size = new_count
+            await self.session.flush()
+            locked = await self.teams.try_lock(team.id, locked_by=station_id)
+            if locked:
+                final_status = TeamStatus.LOCKED.value
+                if event.requires_document_submission:
+                    await PaperSubmissionRepository(self.session).get_or_create_for_team(
+                        team_id=team.id,
+                        event_id=event.id,
+                        abstract_deadline=event.submission_deadline,
+                    )
+
+        await self._log_operation(
+            operation_id=operation_id,
+            station_id=station_id,
+            operation_type=RegistrationOperationType.TEAM_ADD,
+            participant_id=user.id,
+            event_name=event.name,
+            status=RegistrationSyncStatus.APPLIED,
+            processed_at=datetime.now(timezone.utc),
+        )
+
+        locked_note = " Team is now full and locked." if final_status == TeamStatus.LOCKED.value else ""
+        return {
+            "success": True,
+            "team_id": str(team.id),
+            "team_name": team.name,
+            "team_code": team.team_code,
+            "event_id": str(event.id),
+            "event_name": event.name,
+            "member_count": new_count,
+            "max_size": max_size,
+            "status": final_status,
+            "message": f'Added {user.first_name} to "{team.name}" ({new_count}/{max_size}).{locked_note}',
         }
 
     # ========================================================

@@ -63,6 +63,15 @@ class ScannerCreateTeamRequest(BaseModel):
     station_id: str = Field(default="SCANNER", max_length=100)
 
 
+class ScannerAddToTeamRequest(BaseModel):
+    team_id: UUID
+    user_id: UUID | None = None
+    shackles_id: str | None = Field(default=None, max_length=40)
+    station_id: str = Field(default="SCANNER", max_length=100)
+    operation_id: str | None = Field(default=None, max_length=200)
+    lock_if_full: bool = True
+
+
 class ScannerResult(BaseModel):
     success: bool
     message: str | None = None
@@ -195,6 +204,42 @@ async def scanner_create_team(
         team_name=payload.team_name,
         lock_status=payload.lock_status,
         station_id=payload.station_id,
+    )
+    await session.commit()
+    return result
+
+
+@router.get("/teams")
+async def scanner_list_teams(
+    event_id: UUID,
+    q: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=100, ge=1, le=200),
+    staff: User = Depends(require_permission(Permission.ONSPOT_TEAM_REG)),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """List existing teams for a TEAM event so staff can add scanned participants."""
+    service = ScannerService(session)
+    return await service.list_teams_for_event(event_id=event_id, search=q, limit=limit)
+
+
+@router.post("/add-to-team")
+@limiter.limit(LIMIT_SCANNER)
+async def scanner_add_to_team(
+    request: Request,
+    response: Response,
+    payload: ScannerAddToTeamRequest,
+    staff: User = Depends(require_permission(Permission.ONSPOT_TEAM_REG)),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Add a scanned/verified participant to an existing OPEN or DRAFT team."""
+    service = ScannerService(session)
+    result = await service.add_member_to_team(
+        team_id=payload.team_id,
+        user_id=payload.user_id,
+        shackles_id=payload.shackles_id,
+        station_id=payload.station_id,
+        operation_id=payload.operation_id,
+        lock_if_full=payload.lock_if_full,
     )
     await session.commit()
     return result

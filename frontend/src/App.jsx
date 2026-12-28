@@ -39,6 +39,7 @@ import AdminAuditLogs from './pages/admin/AdminAuditLogs';
 import AdminEventRegistrations from './pages/admin/AdminEventRegistrations';
 import AdminEvents from './pages/admin/AdminEvents';
 import AdminIdCards from './pages/admin/AdminIdCards';
+import AdminKitDistribution from './pages/admin/AdminKitDistribution';
 import LiveDashboard from './pages/admin/LiveDashboard';
 import AdminMarking from './pages/admin/AdminMarking';
 import AdminMessages from './pages/admin/AdminMessages';
@@ -254,6 +255,14 @@ export default function App() {
                                 element={
                                     <ProtectedRoute requireAdmin={true}>
                                         <AdminIdCards />
+                                    </ProtectedRoute>
+                                }
+                            />
+                            <Route
+                                path="/admin/kit-distribution"
+                                element={
+                                    <ProtectedRoute requireAdmin={true}>
+                                        <AdminKitDistribution />
                                     </ProtectedRoute>
                                 }
                             />

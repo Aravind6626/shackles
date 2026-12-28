@@ -201,6 +201,13 @@ export const api = {
         apiRequest('/scanner/register-event', { method: 'POST', body: payload }),
     scannerCreateTeam: (payload) =>
         apiRequest('/scanner/create-team', { method: 'POST', body: payload }),
+    listScannerTeams: (eventId, q = '') => {
+        const qs = new URLSearchParams({ event_id: eventId });
+        if (q.trim()) qs.set('q', q.trim());
+        return apiRequest(`/scanner/teams?${qs.toString()}`);
+    },
+    scannerAddToTeam: (payload) =>
+        apiRequest('/scanner/add-to-team', { method: 'POST', body: payload }),
     getScanHistory: (station_id, limit = 20) =>
         apiRequest(`/scanner/history?station_id=${encodeURIComponent(station_id)}&limit=${limit}`),
     createOnSpotProfile: (userId, payload) =>

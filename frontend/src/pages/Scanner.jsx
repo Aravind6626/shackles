@@ -44,13 +44,13 @@ export default function Scanner({ initialMode = 'general' }) {
             <div className="relative max-w-4xl mx-auto px-4 py-6 sm:py-10">
                 <div className="mb-8 flex items-center justify-between">
                     <Link
-                        to={isAdmin ? '/admin/adminDashboard' : '/staff/volunteerDashboard'}
+                        to={isAdmin ? '/admin/kit-distribution' : '/staff/volunteerDashboard'}
                         className="group flex items-center gap-2 text-slate-500 hover:text-blue-600 font-bold transition-all text-sm"
                     >
                         <div className="p-2 rounded-xl bg-white shadow-sm border border-slate-200 group-hover:border-blue-200 transition-all">
                             <ChevronLeft size={18} />
                         </div>
-                        Back to Dashboard
+                        {isAdmin ? 'Back to Kit Distribution' : 'Back to Dashboard'}
                     </Link>
 
                     <div className="flex items-center gap-2 px-4 py-2 bg-white rounded-2xl shadow-sm border border-slate-200 text-slate-600 text-xs font-bold uppercase tracking-widest">
@@ -131,10 +131,11 @@ export default function Scanner({ initialMode = 'general' }) {
     // ── Generic Admin Scanner Mode (/admin/scanner) ──
     return (
         <div className="min-h-[70vh] flex flex-col items-center justify-center py-6 sm:py-10 px-2">
-            <div className="max-w-md w-full">
-                <h1 className="text-3xl font-bold text-gray-900 text-center mb-2">Event Scanner</h1>
+            <div className="max-w-lg w-full">
+                <h1 className="text-3xl font-bold text-gray-900 text-center mb-2">QR Scanner</h1>
                 <p className="text-gray-500 text-center mb-8">
-                    Scan participant QR codes to mark attendance or issue kits.
+                    Choose a mode to distribute kits, mark attendance, register events, or add
+                    participants to existing teams.
                 </p>
                 <ScannerWidget />
             </div>

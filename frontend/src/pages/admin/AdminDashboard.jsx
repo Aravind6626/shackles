@@ -361,7 +361,7 @@ export default function AdminDashboard() {
                         </Link>
 
                         <Link
-                            to="/admin/users?kit=ISSUED"
+                            to="/admin/kit-distribution"
                             className="bg-white rounded-lg shadow-md p-4 sm:p-6 hover:shadow-lg transition-shadow text-center"
                         >
                             <div className="bg-red-100 w-12 h-12 sm:w-16 sm:h-16 rounded-lg flex items-center justify-center mx-auto mb-3">
